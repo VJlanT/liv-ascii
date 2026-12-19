@@ -530,6 +530,7 @@ PUDDLE_EXT_V = 2               # the same, for the extensions' puddles only
 PUDDLE_DARK = (40, 95)         # the border's strongest colour: no puddle under the first, all of it over the second
 PUDDLE_REACH = 0.105           # how far it may go: this much of the screen's height
 PUDDLE_BLUR = [0, 1, 2, 4, 8, 16]   # blur levels (characters), more and more with distance
+PUDDLE_MEND = 1                # the line between a picture and its puddle mended (edge-lines mend)
 PUDDLE_LOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "living-ascii-puddle.lock")
 
 
@@ -554,11 +555,56 @@ def raw_rgb(args, size, stdin=None):
     return r
 
 
-def without_edge_lines(photo, out):
-    """photo, or (when it has thin dark lines at its edges) a copy without them at out."""
+def edge_lines():
+    """The edge-lines program, as a module."""
     import importlib.machinery
     here = os.path.dirname(os.path.realpath(__file__))
-    el = importlib.machinery.SourceFileLoader("edge_lines", os.path.join(here, "edge-lines")).load_module()
+    return importlib.machinery.SourceFileLoader("edge_lines", os.path.join(here, "edge-lines")).load_module()
+
+
+def mend_puddle(path, box):
+    """The puddle at path without a dark line where its picture (box: x0, y0, x1, y1)
+    meets it: the picture's own border that edge-lines' cleaning does not take (not at
+    the very edge, not on every row, not that dark). True when it changed."""
+    el = edge_lines()
+    rgb, w, h = el.read(path)
+    out = el.mend(rgb, w, h, box)
+    if out is rgb:
+        return False
+    el.write(path, out, w, h)
+    return True
+
+
+def mend_puddles():
+    """Puddles made before mend_puddle: mended once, in place (the edge map stays: it
+    follows the halo, not this line)."""
+    n = 0
+    for f in sorted(os.listdir(LIVE_DIR)) if os.path.isdir(LIVE_DIR) else []:
+        if not f.endswith(".puddle.json"):
+            continue
+        side = os.path.join(LIVE_DIR, f)
+        try:
+            with open(side, encoding="utf-8") as fh:
+                s = json.load(fh)
+            pud = s.get("puddle")
+            if s.get("mend") == PUDDLE_MEND or s.get("v") != PUDDLE_V:
+                continue
+            if pud:
+                bw, bh = s["key"]["bw"], s["key"]["bh"]
+                ox, oy = (pud["bw"] - bw) // 2, (pud["bh"] - bh) // 2
+                n += mend_puddle(urllib.parse.unquote(pud["photo"][len("file://"):]), (ox, oy, ox + bw, oy + bh))
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+            continue
+        s["mend"] = PUDDLE_MEND
+        with open(side + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(s, fh)
+        os.replace(side + ".tmp", side)
+    return n
+
+
+def without_edge_lines(photo, out):
+    """photo, or (when it has thin dark lines at its edges) a copy without them at out."""
+    el = edge_lines()
     try:
         return el.fixed(photo, out)[0]
     except (OSError, ValueError, subprocess.CalledProcessError):
@@ -699,6 +745,7 @@ def puddle_make(name, data, out_dir, core=None):
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{GW}x{GH}", "-i", "-",
                     "-i", photo, "-filter_complex", f"[0:v]scale={fw}:{fh}:flags=bilinear[h];[h][1:v]overlay={ox}:{oy}",
                     "-frames:v", "1", "-q:v", "2", tmp], input=bytes(halo), capture_output=True, check=True)
+    mend_puddle(tmp, (ox, oy, ox + bw, oy + bh))   # (the picture's own dark border, if any)
     os.replace(tmp, out)
     edge = os.path.join(out_dir, name + ".puddle.edge.png")
     puddle_edge_map(data, photo, halo, W, H, mx, my, edge, near)
@@ -831,6 +878,7 @@ def make_puddles(quiet=True):
         os.nice(19)
     except OSError:
         pass
+    mend_puddles()                             # (made before their line was mended)
     made = 0
     for i, f in enumerate(live_pictures()):
         if i % 20 == 0 and not setting_wanted("Puddle"):
@@ -854,7 +902,7 @@ def make_puddles(quiet=True):
                 continue
             side = os.path.join(LIVE_DIR, nm + ".puddle.json")
             with open(side + ".tmp", "w", encoding="utf-8") as fh:
-                json.dump({"v": PUDDLE_V, "xv": PUDDLE_EXT_V, "key": puddle_key(view), "puddle": pud}, fh)
+                json.dump({"v": PUDDLE_V, "xv": PUDDLE_EXT_V, "mend": PUDDLE_MEND, "key": puddle_key(view), "puddle": pud}, fh)
             os.replace(side + ".tmp", side)
             made += 1
         if made % 10 == 0:

@@ -161,6 +161,23 @@ nearly every row, not on average, and the picture is normal right after it. A wi
 band is a frame, part of the picture: kept. To see which pictures have one:
 `~/.local/lib/living-ascii/edge-lines ~/.local/share/fastfetch-ascii-art-terminal-theme/live/NAME.jpg`.
 
+That misses lines that are not quite at the edge, not on nearly every row, or not as
+dark as that (a scan's shadow, a border a few pixels in), and the sides made for a
+picture can start with a dark hairline of their own. So once an extension is made, its
+two seams are mended: a column within a few pixels of a seam (up to 18 across) is part
+of a line when, on at least 4 rows in 10 with something around them, it is darker than
+60 % of what most of the 12 columns on each side reach (a busy pattern is no line). It
+is filled with the columns beside it, mirrored, so their texture goes on; only its
+pixels darker than the fill change. Extensions made before were mended once in place
+(their halo and edge map made again): `extend-pictures --mend` does it by hand.
+
+A puddle gets the same mending where its picture meets it, on all four sides (`mend` in
+edge-lines, in plain Python: the puddles are made without numpy). It matters there more
+than it seems: at a character per 4 or 5 pixels, a line of 2 pixels makes the picture's
+last column of characters dark enough to be spaces, while the puddle beyond goes on bright:
+an empty column down the picture's side, the black line. Puddles made before were mended
+once in place (`logo-wallpapers --puddles` does it first).
+
 Only a coloured border goes on into a puddle. A dim or dark border only dissolves into
 the black, over about ten characters, at a distance that varies along it: no puddle there
 (it would draw a ring around it), but no straight cut either, which is what a dim but

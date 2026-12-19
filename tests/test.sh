@@ -596,6 +596,78 @@ assert (m.Extender.without_edge_lines(frame) == frame).all(), "a frame taken for
 left = P.copy(); left[:, 0] = 5
 assert (m.Extender.without_edge_lines(left)[:, 0] == 120).all(), "the left edge"
 EOF
+    # the seam between the picture and a side: a dark line there filled in, the rest left
+    NX=$(mktemp -d)
+    ~/.local/share/living-ascii/rembg-venv/bin/python -I - "$NX" <<'EOF' && ok "extend: a dark line down a seam (the picture's border, or the side's start) is filled in; steps and the rest kept" || bad "extend: a seam line" "see above"
+import importlib.machinery, os, sys, json, numpy as np
+from PIL import Image
+m = importlib.machinery.SourceFileLoader("ep", os.path.expanduser("~/.local/lib/living-ascii/extend-pictures")).load_module()
+rnd = np.random.default_rng(3)
+T = np.clip(rnd.normal(150, 15, (80, 200, 3)), 0, 255).astype(np.uint8)          # a texture
+for wd in (2, 7):                                                            # a hairline, a band
+    a = T.copy(); a[:, 100:100 + wd] = 20
+    o = m.mend_seams(a, (100,))
+    seam = o[:, 100:100 + wd].astype(float).mean()
+    assert seam > 120, f"{wd} px line left: {seam:.0f}"
+    assert (o[:, :88] == a[:, :88]).all() and (o[:, 100 + wd + 12:] == a[:, 100 + wd + 12:]).all(), "changed away from the seam"
+step = T.copy(); step[:, 100:] = 15                                          # dark beside bright: no line
+assert (m.mend_seams(step, (100,)) == step).all(), "a step changed"
+assert (m.mend_seams(T, (100,)) == T).all(), "a seam without a line changed"
+far = T.copy(); far[:, 140:142] = 20                                         # a line away from the seam: art
+assert (m.mend_seams(far, (100,)) == far).all(), "a line away from the seam changed"
+# extensions made before: mended once in place, their halo made again (removed)
+L = sys.argv[1]; os.environ["LIV_LIVE_DIR"] = L
+m = importlib.machinery.SourceFileLoader("ep2", os.path.expanduser("~/.local/lib/living-ascii/extend-pictures")).load_module()
+Image.fromarray(T[:, 50:150]).save(L + "/zz-s.jpg")
+a = T.copy(); a[:, 50:52] = 20; Image.fromarray(a).save(L + "/zz-s.ext.jpg", quality=95)
+json.dump({"name": "zz-s", "photo": "file://" + L + "/zz-s.jpg"}, open(L + "/zz-s.json", "w"))
+json.dump({"v": m.EXT_V, "key": {}, "ext": {"photo": "file://" + L + "/zz-s.ext.jpg"}}, open(L + "/zz-s.ext.json", "w"))
+open(L + "/zz-s.ext.puddle.json", "w").write("{}")
+assert m.mend_old() == 1, "not mended"
+got = np.asarray(Image.open(L + "/zz-s.ext.jpg").convert("RGB"), float)
+assert got[:, 50:52].mean() > 120, "the line still there"
+assert json.load(open(L + "/zz-s.ext.json")).get("mend") == m.MEND_V, "not marked"
+assert not os.path.exists(L + "/zz-s.ext.puddle.json"), "its halo kept"
+assert m.mend_old() == 0, "mended twice"
+EOF
+    rm -rf "$NX"
+    # the same line where a picture meets its puddle (edge-lines mend, plain Python), all four sides
+    NX=$(mktemp -d)
+    python3 -I - "$NX" <<'EOF' && ok "puddle: a dark line where the picture meets its puddle is filled in, on every side; the rest kept" || bad "puddle: a border line" "see above"
+import importlib.machinery, os, sys, json, random
+el = importlib.machinery.SourceFileLoader("el", os.path.expanduser("~/.local/lib/living-ascii/edge-lines")).load_module()
+r = random.Random(3); w, h = 220, 200
+base = bytes(max(0, min(255, int(r.gauss(150, 15)))) for _ in range(w * h * 3))
+box = (60, 50, 160, 150)                       # the picture, inside its puddle
+lum = lambda b, x, y: sum(b[(y * w + x) * 3:(y * w + x) * 3 + 3]) / 3
+def with_line(xs=(), ys=()):
+    a = bytearray(base)
+    for y in range(box[1], box[3]):
+        for x in range(box[0], box[2]):
+            if x in xs or y in ys:
+                a[(y * w + x) * 3:(y * w + x) * 3 + 3] = b"\x14\x14\x14"
+    return bytes(a)
+for xs, ys, where in (((158, 159), (), "right"), ((60,), (), "left"), ((), (50, 51), "top"), ((), (148, 149), "bottom")):
+    a = with_line(xs, ys); o = el.mend(a, w, h, box)
+    pts = [(x, 100) for x in xs] + [(110, y) for y in ys]
+    assert all(lum(o, x, y) > 110 for x, y in pts), (where, [lum(o, x, y) for x, y in pts])
+    near = lambda x, y: (any(abs(x - c) <= 12 for c in xs) and box[1] <= y < box[3]) or (any(abs(y - c) <= 12 for c in ys) and box[0] <= x < box[2])
+    assert all(o[(y * w + x) * 3] == a[(y * w + x) * 3] for y in range(h) for x in range(w) if not near(x, y)), where + ": more changed"
+assert el.mend(base, w, h, box) is base, "a puddle without a line changed"
+# puddles made before: mended once in place (logo-wallpapers' mend_puddles), marked
+L = sys.argv[1]; os.environ["LIV_LIVE_DIR"] = L
+lw = importlib.machinery.SourceFileLoader("lw", os.path.expanduser("~/.local/lib/living-ascii/logo-wallpapers")).load_module()
+lw.LIVE_DIR = L
+el.write(L + "/zz-p.puddle.jpg", with_line((158, 159)), w, h)
+json.dump({"v": lw.PUDDLE_V, "key": {"bw": 100, "bh": 100}, "puddle": {"photo": "file://" + L + "/zz-p.puddle.jpg", "bw": w, "bh": h}},
+          open(L + "/zz-p.puddle.json", "w"))
+assert lw.mend_puddles() == 1, "not mended"
+got, _, _ = el.read(L + "/zz-p.puddle.jpg")
+assert lum(got, 158, 100) > 110, "the line still there"
+assert json.load(open(L + "/zz-p.puddle.json")).get("mend") == lw.PUDDLE_MEND, "not marked"
+assert lw.mend_puddles() == 0, "mended twice"
+EOF
+    rm -rf "$NX"
   fi
   if [ -x ~/.local/share/living-ascii/rembg-venv/bin/python ] && [ -f ~/.local/share/living-ascii/models/lama_fp32.onnx ]; then
     ELIVE=$(mktemp -d)
@@ -718,6 +790,13 @@ if command -v qml6 >/dev/null && [ -n "${WAYLAND_DISPLAY:-}" ]; then
     "extend off "?*"|") ok "sidebar: no extension turns it off for the picture on screen ($got)";;
     *) bad "sidebar no extension" "ran: ${got:-nothing}";;
   esac
+  # a configuration's box (space: in turn) is checked at once and stays so while the
+  # command runs (checking one fades the wallpaper first: a second or more), not undone
+  # by a refresh meanwhile
+  sed 's/^  \*) echo "ok: \$\*" ;;$/  preset) echo "$*" >> '"${T//\//\\/}"'\/log; sleep 5; echo ok ;;\n  *) echo "ok: $*" ;;/' "$T/wall" > "$T/wall4"; chmod +x "$T/wall4"
+  got=$(QT_FORCE_STDERR_LOGGING=1 timeout 40 qml6 "$HERE/../panel/wall-panel.qml" -- "$T/wall4" --test "--keys=\\njlj\\n ............" --shot="$T/slow.png" 2>&1 | grep -o 'sidebar-test: configs .*')
+  case "$got" in *"T=turn"*) ok "sidebar: a configuration's box stays checked while its command runs (a refresh does not undo it)" ;;
+                 *) bad "sidebar: a slow configuration" "${got:-no answer} ($(grep -c . "$T/wall4") lines in the stand-in)" ;; esac
   # which screen: on an invisible display of two screens (its own bus: your shortcuts are safe),
   # KWin says where each sidebar is. laptop: the first; other: the second; both: one on each
   if command -v kwin_wayland >/dev/null && command -v dbus-run-session >/dev/null; then

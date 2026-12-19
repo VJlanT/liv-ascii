@@ -143,11 +143,18 @@ Window {
         }[w];
         return (out || "liv " + a.map(q).join(" ")).trim();
     }
+    // a command of yours still running (a configuration fades the wallpaper first: a second
+    // or more): what you changed stays as you set it, not undone by a refresh meanwhile
+    property int acting: 0
+    property real actAt: 0
+    function holding() { return acting > 0 && Date.now() - actAt < 10000; }   // (a window it opened: not forever)
     function act(args, after) {
         lastCmd = livOf(args);
+        acting++; actAt = Date.now();
         message = ""; lastError = null; errorOpen = false;
         const was = info.preset_on;           // a configuration: the bottom names it, not only the command
         run(args, (out, code) => {
+            acting = Math.max(0, acting - 1);
             // success: a short word only; details (a mix's effects, long notes) would overflow
             const line = (out || "").trim().split("\n").pop().replace(/^liv[\w ]*: /, "").replace(/\s+\(.*\)$/, "");
             if (code === 0 && line && !line.includes(" · ") && line.length <= cols - 30) say(line, false);
@@ -170,7 +177,7 @@ Window {
             try {
                 const s = JSON.parse(out);
                 if (done) done(s);
-                if (Date.now() - touched < 1500 || picking) return;   // the picker's list holds still
+                if (Date.now() - touched < 1500 || holding() || picking) return;   // the picker's list holds still
                 const before = info.current;
                 info = s;
                 buildRows();
@@ -264,6 +271,8 @@ Window {
                 return;
             }
             running = false;
+            // (the tests read the configurations' boxes here)
+            console.log("sidebar-test: configs " + (win.info.presets || []).map(p => p.name + "=" + (p.turn ? "turn" : "") + (p.on ? "on" : "")).join(","));
             panel.grabToImage(r => { r.saveToFile(win.arg("shot")); Qt.quit(); });
         }
     }

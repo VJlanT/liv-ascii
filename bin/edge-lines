@@ -11,6 +11,8 @@ As functions (logo-wallpapers and extend-pictures use them):
 
     find(rgb, w, h)              {"left": 0-3, "right": ..., "top": ..., "bottom": ...}
     clean(rgb, w, h, lines=None) the pixels without them (rgb itself when there are none)
+    mend(rgb, w, h, box)         a dark line where the picture in box meets its puddle,
+                                 filled in from both sides (rgb itself when there is none)
 
 Made to leave clean pictures alone. A side only counts when, from the edge in:
   - each pixel of the line is much darker than the picture just inside it, on its own row
@@ -92,6 +94,68 @@ def clean(rgb, w, h, lines=None):
         for d in range(lines["bottom"]):
             out[at(x, h - 1 - d):at(x, h - 1 - d) + 3] = out[at(x, h - 1 - lines["bottom"]):at(x, h - 1 - lines["bottom"]) + 3]
     return bytes(out)
+
+
+def mend(rgb, w, h, box):
+    """A dark line where the picture in box (x0, y0, x1, y1) meets what surrounds it (its
+    puddle): filled in from both sides, row by row (rgb itself, untouched, when none).
+    The edge's own thin line is not always at the very edge, on nearly every row, or that
+    dark (a scan's shadow, a border a few pixels in): seen from both sides it is a line
+    all the same. A column within 10 pixels of a side is part of one when, on 4 rows in
+    10 at least (of those with something around them), it is under 60 % of what most of
+    the 12 columns on each side reach (a busy pattern is no line). The fill: the columns
+    beside it, mirrored, so their texture goes on; only its pixels darker than the fill
+    change. (extend-pictures mends its seams the same way, with numpy.)"""
+    x0, y0, x1, y1 = box
+    out = None
+    # each side: along t (rows of a left or right side), across p (its columns)
+    sides = (("v", x0, y0, y1), ("v", x1, y0, y1), ("h", y0, x0, x1), ("h", y1, x0, x1))
+    for kind, s, t0, t1 in sides:
+        at = (lambda t, q: (t * w + q) * 3) if kind == "v" else (lambda t, q: (q * w + t) * 3)
+        n = w if kind == "v" else h
+        lo_p, hi_p = s - 10 - 12 - 12, s + 10 + 12 + 12       # the band looked at (and filled from)
+        if lo_p < 0 or hi_p > n or t1 - t0 < 8:
+            continue
+        src = out if out is not None else rgb
+        band = [[_lum(src, at(t, q)) for q in range(lo_p, hi_p)] for t in range(t0, t1)]
+        k = lambda q: q - lo_p
+
+        def p75(v):
+            v = sorted(v)
+            f = 0.75 * (len(v) - 1)
+            i = int(f)
+            return v[i] + (f - i) * (v[min(i + 1, len(v) - 1)] - v[i])
+        line = []
+        for q in range(s - 10, s + 10):
+            seen = dark = 0
+            for row in band:
+                ref = min(p75(row[k(q) - 12:k(q)]), p75(row[k(q) + 1:k(q) + 13]))
+                if ref > 20:
+                    seen += 1
+                    dark += row[k(q)] < ref * 0.6
+            if seen >= 0.15 * len(band) and dark >= 0.4 * seen:
+                line.append(q)
+        runs = []
+        for q in line:
+            if runs and q <= runs[-1][1] + 2:
+                runs[-1][1] = q
+            else:
+                runs.append([q, q])
+        if not runs:
+            continue
+        if out is None:
+            out = bytearray(rgb)
+        before = bytes(out)
+        for c0, c1 in runs:
+            for t in range(t0, t1):
+                for q in range(c0, c1 + 1):
+                    f = (q - c0 + 1) / (c1 - c0 + 2)
+                    a, b = at(t, c0 - 1 - (q - c0)), at(t, c1 + 1 + (c1 - q))
+                    fill = [before[a + j] * (1 - f) + before[b + j] * f for j in range(3)]
+                    o = at(t, q)
+                    if _lum(before, o) < (0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2]) * 0.85:
+                        out[o:o + 3] = bytes(min(255, int(round(v))) for v in fill)
+    return rgb if out is None else bytes(out)
 
 
 def size_of(path):

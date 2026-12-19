@@ -16,6 +16,8 @@ photo (setting Extend) and turns it into characters like any other.
   extend-pictures on NAME      allowed again (made in the background if extend or unfold is on)
   extend-pictures --background the same as without arguments, quietly, at low priority,
                                only one at a time (what the sync and liv set extend on use)
+  extend-pictures --mend       mend the seams of extensions made before seams were mended
+                               (a dark line down them); done by itself before each run
 
 For each picture NAME, it writes in the live folder:
   NAME.ext.jpg    the wider photo: the original untouched in the middle
@@ -121,6 +123,83 @@ def turn(off, names):
                          stderr=subprocess.DEVNULL, start_new_session=True)
 
 EXT_V = 1          # the version of the method: older extensions are made again
+MEND_V = 1         # the seams' mending: older extensions are mended in place (fast)
+
+
+def mend_seams(full, xs):
+    """A dark line down a seam between the picture and a side made for it (the picture's
+    own thin border, or the side's first columns) filled in from both sides of it, row by
+    row. A column near the seam is part of it when, on most rows with something around
+    them, it is much darker than most of the 12 columns on each side (a busy pattern
+    is no line). The fill: the columns beside it, mirrored, so their texture goes
+    on; and only the pixels darker than it change: the picture's real dark parts stay."""
+    np = __import__("numpy")
+    out = full.astype(np.float32)
+    lum = out.mean(2)
+    h, w = lum.shape
+    for x in xs:
+        line = []
+        for c in range(max(13, x - 8), min(w - 13, x + 10)):
+            lo = np.minimum(np.percentile(lum[:, c - 12:c], 75, 1), np.percentile(lum[:, c + 1:c + 13], 75, 1))
+            seen = lo > 20
+            if seen.mean() < 0.15:
+                continue
+            if (lum[seen, c] < lo[seen] * 0.6).mean() >= 0.4:
+                line.append(c)
+        runs = []
+        for c in line:                         # the line's columns, in runs side by side
+            if runs and c <= runs[-1][1] + 2:
+                runs[-1][1] = c
+            else:
+                runs.append([c, c])
+        src = out.copy()
+        for c0, c1 in runs:
+            if c0 - (c1 - c0) - 2 < 0 or c1 + (c1 - c0) + 3 > w:
+                continue
+            for c in range(c0, c1 + 1):
+                t = (c - c0 + 1) / (c1 - c0 + 2)
+                fill = src[:, c0 - 1 - (c - c0)] * (1 - t) + src[:, c1 + 1 + (c1 - c)] * t   # (h, 3)
+                fix = lum[:, c] < fill.mean(1) * 0.85
+                out[fix, c] = fill[fix]
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def mend_old(quiet=True):
+    """Mend the seams of extensions made before mend_seams (their halo made again after)."""
+    np, Image = __import__("numpy"), __import__("PIL.Image").Image
+    n = 0
+    for f in sorted(os.listdir(LIVE_DIR)) if os.path.isdir(LIVE_DIR) else []:
+        if not f.endswith(".ext.json"):
+            continue
+        name = f[:-9]; side = os.path.join(LIVE_DIR, f)
+        try:
+            with open(side, encoding="utf-8") as fh:
+                s = json.load(fh)
+            if s.get("mend") == MEND_V:
+                continue
+            photo = path_of(s["ext"]["photo"])
+            pw = Image.open(path_of(load(name)["photo"])).width
+            full = np.asarray(Image.open(photo).convert("RGB"))
+        except (OSError, ValueError, KeyError):
+            continue
+        x0 = (full.shape[1] - pw) // 2
+        mended = mend_seams(full, (x0, x0 + pw))
+        if not np.array_equal(mended, full):
+            Image.fromarray(mended).save(photo + ".tmp.jpg", quality=92)
+            os.replace(photo + ".tmp.jpg", photo)           # (its edge map: made again, older)
+            for end in (".ext.puddle.jpg", ".ext.puddle.edge.png", ".ext.puddle.json"):
+                try:
+                    os.remove(os.path.join(LIVE_DIR, name + end))
+                except OSError:
+                    pass
+            n += 1
+            if not quiet:
+                print(f"extend-pictures: mended {name}", flush=True)
+        s["mend"] = MEND_V
+        with open(side + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(s, fh)
+        os.replace(side + ".tmp", side)
+    return n
 W = 160            # work width: about a pixel per character column
 B, O = 10, 4       # patch size and overlap (work pixels)
 FILL = 0.92        # the extended picture: this much of the screen's width at most
@@ -476,6 +555,7 @@ class Extender:
         R = self.with_lama(self.render(right, P, h, e), self.lama_band(P), rows(right))
         L = self.with_lama(self.render(left, P[:, ::-1], h, e), self.lama_band(P[:, ::-1]), rows(left))[:, ::-1]
         full = np.clip(np.concatenate([L, P0.astype(np.float32), R], 1), 0, 255).astype(np.uint8)
+        full = mend_seams(full, (L.shape[1], L.shape[1] + P0.shape[1]))     # (no dark hairline)
         out = os.path.join(LIVE_DIR, name + ".ext.jpg")
         tmp = out + ".tmp.jpg"
         Image.fromarray(full).save(tmp, quality=92)
@@ -487,7 +567,7 @@ class Extender:
                "cols": round(d["cols"] * grow), "area": [ax - aw * (grow - 1) / 2, ay, aw * grow, ah], "grow": grow}
         side = os.path.join(LIVE_DIR, name + ".ext.json")
         with open(side + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({"v": EXT_V, "key": key_of(d), "ext": ext}, f)
+            json.dump({"v": EXT_V, "mend": MEND_V, "key": key_of(d), "ext": ext}, f)
         os.replace(side + ".tmp", side)
         attach(name, ext)
         return grow
@@ -554,12 +634,16 @@ def main(argv):
         if argv[:1] == ["--background"]:
             return
         sys.exit("extend-pictures: not set up yet: liv extend setup")
+    if argv[:1] == ["--mend"]:
+        return print(f"extend-pictures: {mend_old(quiet=False)} mended")
     if argv[:1] == ["--background"]:
         try:
             os.nice(19)
         except OSError:
             pass
+        mend_old()
         return run([], quiet=True)
+    mend_old()
     run(argv)
 
 
